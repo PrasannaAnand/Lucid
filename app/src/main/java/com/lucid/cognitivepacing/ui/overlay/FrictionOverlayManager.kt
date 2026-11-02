@@ -4,9 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.WindowManager
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,12 +34,13 @@ import kotlinx.coroutines.delay
 
 /**
  * FrictionOverlayManager: UI Controller for dynamic cognitive friction.
- * Displays a non-dismissible microboundary overlay using WindowManager.
+ * Displays a non-dismissible microboundary overlay using WindowManager above SurfaceViews.
  */
 class FrictionOverlayManager(private val context: Context) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var overlayView: ComposeView? = null
+    private var activeLifecycleOwner: OverlayLifecycleOwner? = null
 
     fun showOverlay() {
         if (overlayView != null) return
@@ -51,18 +53,23 @@ class FrictionOverlayManager(private val context: Context) {
                 WindowManager.LayoutParams.TYPE_PHONE
             }
             format = PixelFormat.TRANSLUCENT
-            flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
             width = WindowManager.LayoutParams.MATCH_PARENT
             height = WindowManager.LayoutParams.MATCH_PARENT
             gravity = Gravity.CENTER
         }
 
-        overlayView = ComposeView(context).apply {
-            // Set up necessary owners for Compose in WindowManager
-            setupLifecycleOwners(this)
-            
+        val lifecycleOwner = OverlayLifecycleOwner()
+        activeLifecycleOwner = lifecycleOwner
+
+        val view = ComposeView(context).apply {
+            setViewTreeLifecycleOwner(lifecycleOwner)
+            setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+            setViewTreeViewModelStoreOwner(lifecycleOwner)
+
             setContent {
                 FrictionOverlayContent(
                     onExitApp = {
@@ -75,22 +82,40 @@ class FrictionOverlayManager(private val context: Context) {
                 )
             }
         }
+        overlayView = view
 
         try {
-            windowManager.addView(overlayView, layoutParams)
+            windowManager.addView(view, layoutParams)
+            lifecycleOwner.start()
+            view.requestLayout()
+            view.invalidate()
         } catch (e: Exception) {
             e.printStackTrace()
+            dismissOverlay()
         }
     }
 
-    private fun dismissOverlay() {
-        overlayView?.let {
+    fun dismissOverlay() {
+        val viewToDestroy = overlayView
+        overlayView = null
+
+        activeLifecycleOwner?.destroy()
+        activeLifecycleOwner = null
+
+        viewToDestroy?.let { view ->
             try {
-                windowManager.removeView(it)
+                view.disposeComposition()
+                try {
+                    windowManager.removeViewImmediate(view)
+                } catch (e: Exception) {
+                    windowManager.removeView(view)
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
             }
-            overlayView = null
+        }
+        if (instance == this) {
+            instance = null
         }
     }
 
@@ -102,27 +127,61 @@ class FrictionOverlayManager(private val context: Context) {
         context.startActivity(homeIntent)
     }
 
-    private fun setupLifecycleOwners(view: ComposeView) {
-        val lifecycleOwner = object : LifecycleOwner, SavedStateRegistryOwner {
-            private val lifecycleRegistry = LifecycleRegistry(this)
-            private val savedStateRegistryController = SavedStateRegistryController.create(this)
+    companion object {
+        @Volatile
+        private var instance: FrictionOverlayManager? = null
 
-            init {
-                savedStateRegistryController.performRestore(null)
-                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
-                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        fun showOverlay(context: Context) {
+            val appCtx = context.applicationContext
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                val manager = instance ?: FrictionOverlayManager(appCtx).also { instance = it }
+                manager.showOverlay()
+            } else {
+                Handler(Looper.getMainLooper()).post {
+                    val manager = instance ?: FrictionOverlayManager(appCtx).also { instance = it }
+                    manager.showOverlay()
+                }
             }
-
-            override val lifecycle: Lifecycle get() = lifecycleRegistry
-            override val savedStateRegistry: SavedStateRegistry get() = savedStateRegistryController.savedStateRegistry
         }
 
-        view.setViewTreeLifecycleOwner(lifecycleOwner)
-        view.setViewTreeSavedStateRegistryOwner(lifecycleOwner)
-        view.setViewTreeViewModelStoreOwner(object : ViewModelStoreOwner {
-            override val viewModelStore: ViewModelStore = ViewModelStore()
-        })
+        fun dismissOverlay() {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                instance?.dismissOverlay()
+                instance = null
+            } else {
+                Handler(Looper.getMainLooper()).post {
+                    instance?.dismissOverlay()
+                    instance = null
+                }
+            }
+        }
+    }
+
+    private class OverlayLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
+        private val lifecycleRegistry = LifecycleRegistry(this)
+        private val savedStateRegistryController = SavedStateRegistryController.create(this)
+        private val _viewModelStore = ViewModelStore()
+
+        init {
+            savedStateRegistryController.performRestore(null)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        }
+
+        fun start() {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+
+        fun destroy() {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+            _viewModelStore.clear()
+        }
+
+        override val lifecycle: Lifecycle get() = lifecycleRegistry
+        override val savedStateRegistry: SavedStateRegistry get() = savedStateRegistryController.savedStateRegistry
+        override val viewModelStore: ViewModelStore get() = _viewModelStore
     }
 }
 
@@ -140,7 +199,7 @@ fun FrictionOverlayContent(onExitApp: () -> Unit, onContinue: () -> Unit) {
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color(0xCC000000) // 80% Dark Overlay
+        color = Color(0xCC000000) // 80% Dark Calming Overlay
     ) {
         Column(
             modifier = Modifier
@@ -179,23 +238,39 @@ fun FrictionOverlayContent(onExitApp: () -> Unit, onContinue: () -> Unit) {
 
             Button(
                 onClick = onExitApp,
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF333333)),
+                shape = MaterialTheme.shapes.medium
             ) {
-                Text("Exit App", color = Color.White)
+                Text("Exit App", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Button(
+            OutlinedButton(
                 onClick = onContinue,
                 enabled = canContinue,
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (canContinue) Color(0xFF6200EE) else Color.Gray
-                )
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = if (canContinue) Color.White else Color.Gray,
+                    disabledContentColor = Color.DarkGray
+                ),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (canContinue) Color(0xFF6200EE) else Color.Gray
+                ),
+                shape = MaterialTheme.shapes.medium
             ) {
-                Text("Continue", color = if (canContinue) Color.White else Color.DarkGray)
+                Text(
+                    text = if (canContinue) "Continue" else "Wait ($timeLeft s)...",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

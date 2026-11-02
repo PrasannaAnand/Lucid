@@ -10,11 +10,15 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.lucid.cognitivepacing.data.LucidDatabase
 import com.lucid.cognitivepacing.data.TelemetryEntity
+import com.lucid.cognitivepacing.engine.FrictionLevel
 import com.lucid.cognitivepacing.engine.HeuristicEngine
+import com.lucid.cognitivepacing.ui.overlay.FrictionOverlayManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,34 +75,68 @@ class LucidPacingService : Service() {
                             latestPkg = event.packageName
                         }
                     }
+
+                    val accessibilityPkg = LucidAccessibilityService.currentActivePackage.value
+                    if (accessibilityPkg.isNotBlank() && accessibilityPkg != "com.android.systemui" && accessibilityPkg != "android") {
+                        latestPkg = accessibilityPkg
+                    }
                     
                     if (latestPkg != _currentPackage.value) {
+                        Log.i(TAG, "App transition detected: ${_currentPackage.value} -> $latestPkg")
                         _currentPackage.value = latestPkg
+                        // Reset session counters on package transition to evaluate new app session
+                        LucidAccessibilityService.resetSessionCounters()
                     }
 
-                    // 2. Aggregate telemetry from Accessibility Service metrics
-                    val scrolls = LucidAccessibilityService.scrollCount.value
-                    val typing = LucidAccessibilityService.typingCount.value
+                    // 2. Read live session deltas and total daily metrics
+                    val sessionScrolls = LucidAccessibilityService.sessionScrollCount.value
+                    val sessionTyping = LucidAccessibilityService.sessionTypingCount.value
+                    val dailyScrolls = LucidAccessibilityService.scrollCount.value
+                    val dailyTyping = LucidAccessibilityService.typingCount.value
                     
-                    Log.i(TAG, "Telemetry Snapshot | App: $latestPkg | Scrolls: $scrolls | Typing: $typing")
+                    Log.d("LucidTelemetry", "Telemetry Snapshot | App: $latestPkg | Session Scrolls: $sessionScrolls | Session Typing: $sessionTyping | Daily Scrolls: $dailyScrolls")
 
-                    // 3. Persistence: Log session telemetry to Room DB
-                    telemetryDao.insertTelemetry(
-                        TelemetryEntity(
-                            timestamp = endTime,
-                            packageName = latestPkg,
-                            scrollCount = scrolls,
-                            typingCount = typing,
-                            sessionDurationSeconds = 2
+                    // 3. Persistence: Log session telemetry to Room DB on Dispatchers.IO
+                    withContext(Dispatchers.IO) {
+                        telemetryDao.insertTelemetry(
+                            TelemetryEntity(
+                                timestamp = endTime,
+                                packageName = latestPkg,
+                                scrollCount = dailyScrolls,
+                                typingCount = dailyTyping,
+                                sessionDurationSeconds = 2
+                            )
                         )
-                    )
+                        
+                        // Periodically prune logs older than 24 hours
+                        val pruneThreshold = endTime - (24 * 60 * 60 * 1000L)
+                        telemetryDao.clearOldLogs(pruneThreshold)
+                    }
 
-                    // 4. Intervention: Evaluate via Heuristic Engine
-                    val interventionTriggered = engine.evaluate(latestPkg, scrolls, typing)
-                    
-                    if (interventionTriggered) {
-                        // Reset counters when overlay is triggered to prevent immediate re-trigger
-                        LucidAccessibilityService.resetCounters()
+                    // 4. ALWAYS evaluate heuristic logic using active session deltas
+                    val frictionLevel = engine.evaluate(latestPkg, sessionScrolls, sessionTyping)
+
+                    when (frictionLevel) {
+                        FrictionLevel.LEVEL_2_OVERLAY -> {
+                            Log.w("LucidTelemetry", "LEVEL_2_OVERLAY triggered for $latestPkg! Dispatching to Main Thread.")
+                            withContext(Dispatchers.Main) {
+                                if (Settings.canDrawOverlays(applicationContext)) {
+                                    FrictionOverlayManager.showOverlay(applicationContext)
+                                    LucidAccessibilityService.resetSessionCounters()
+                                } else {
+                                    Log.e("LucidTelemetry", "Cannot draw overlay: Missing SYSTEM_ALERT_WINDOW permission at runtime!")
+                                }
+                            }
+                        }
+                        FrictionLevel.LEVEL_1_NUDGE -> {
+                            Log.i("LucidTelemetry", "LEVEL_1_NUDGE triggered for $latestPkg.")
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(applicationContext, "Mindful Pacing: Active scrolling detected.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        FrictionLevel.NONE -> {
+                            // No action required
+                        }
                     }
                 } catch (e: Exception) {
                     // Harden against unexpected crashes in the polling loop

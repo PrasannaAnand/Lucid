@@ -27,19 +27,19 @@ Use this 10-checkpoint document to execute granular unit testing and verify syst
 
 ---
 
-## 🟡 Phase 2: Local Persistence, Overlay & Heuristics (Current Phase)
+## 🟢 Phase 2: Local Persistence, Overlay & Heuristics
 
-- [/] **Checkpoint 05: Local Storage (Room DB Integration)**
+- [x] **Checkpoint 05: Local Storage (Room DB Integration)**
   - [x] Room DB setup (`TelemetryEntity`, `TelemetryDao`, `LucidDatabase`).
-  - [ ] Bugfix/Verify: Ensure reliable insertion without SQLite lock contention during rapid app switches.
+  - [x] Bugfix/Verify: Ensured reliable insertion with `OnConflictStrategy.REPLACE`, Write-Ahead Logging (`WRITE_AHEAD_LOGGING`), and `Dispatchers.IO` dispatching.
 
-- [/] **Checkpoint 06: WindowManager System Overlay Engine**
+- [x] **Checkpoint 06: WindowManager System Overlay Engine**
   - [x] `FrictionOverlayManager.kt`: Inflate Compose view via `TYPE_APPLICATION_OVERLAY`.
-  - [ ] Bugfix/Verify: Confirm smooth view removal on "Exit App" / "Continue" without window memory leaks.
+  - [x] Bugfix/Verify: Confirmed smooth view removal and clean lifecycle teardown (`ON_DESTROY`, `viewModelStore.clear()`, `disposeComposition()`) without memory leaks.
 
-- [/] **Checkpoint 07: Targeted Heuristic Evaluation & Cooldown Rules**
+- [x] **Checkpoint 07: Targeted Heuristic Evaluation & Cooldown Rules**
   - [x] `HeuristicEngine.kt`: Monitor target social apps (Instagram, YouTube, TikTok, X).
-  - [ ] Bugfix/Verify: 30+ scroll trigger with 0 typing, verify 3-minute post-intervention cooldown and counter resets.
+  - [x] Bugfix/Verify: 30+ scroll trigger with 0 typing, 3-minute post-intervention persistent cooldown, and automatic counter resets on window package transitions.
 
 ---
 

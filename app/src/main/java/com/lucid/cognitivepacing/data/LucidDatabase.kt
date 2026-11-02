@@ -19,7 +19,10 @@ abstract class LucidDatabase : RoomDatabase() {
                     context.applicationContext,
                     LucidDatabase::class.java,
                     "lucid_database"
-                ).build()
+                )
+                .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                .fallbackToDestructiveMigration()
+                .build()
                 INSTANCE = instance
                 instance
             }
