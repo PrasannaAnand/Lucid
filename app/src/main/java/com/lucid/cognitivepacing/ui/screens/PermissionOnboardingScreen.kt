@@ -1,5 +1,6 @@
 package com.lucid.cognitivepacing.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -51,7 +52,9 @@ fun PermissionOnboardingScreen(onLaunchLucid: () -> Unit) {
         }
     }
 
-    val allGranted = hasUsageStats && hasOverlay && hasAccessibility
+    val grantedCount = (if (hasUsageStats) 1 else 0) + (if (hasOverlay) 1 else 0) + (if (hasAccessibility) 1 else 0)
+    val remainingCount = 3 - grantedCount
+    val allGranted = grantedCount == 3
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -66,11 +69,18 @@ fun PermissionOnboardingScreen(onLaunchLucid: () -> Unit) {
         ) {
             Spacer(modifier = Modifier.height(48.dp))
             
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(id = com.lucid.cognitivepacing.R.drawable.ic_lucid_logo),
+                contentDescription = "Lucid Logo",
+                modifier = Modifier.size(64.dp)
+            )
+            Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Lucid Setup",
+                text = "L U C I D",
                 style = MaterialTheme.typography.headlineLarge.copy(
                     color = Color.White,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 4.sp
                 )
             )
             
@@ -83,11 +93,41 @@ fun PermissionOnboardingScreen(onLaunchLucid: () -> Unit) {
                 modifier = Modifier.padding(top = 8.dp)
             )
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Progress Indicator Step Counter
+            Surface(
+                color = Color(0xFF1E1E1E),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LinearProgressIndicator(
+                        progress = { grantedCount / 3f },
+                        modifier = Modifier
+                            .width(80.dp)
+                            .height(6.dp),
+                        color = Color(0xFF4CAF50),
+                        trackColor = Color.DarkGray
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Step $grantedCount of 3 granted",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.LightGray,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
 
             PermissionCard(
                 title = "App Usage Access",
                 description = "Track app session duration to identify cognitive load patterns.",
+                privacyLine = "Only checks active foreground package names. Processing is 100% on-device.",
                 isGranted = hasUsageStats,
                 onActionClick = { PermissionUtils.openUsageStatsSettings(context) }
             )
@@ -96,18 +136,20 @@ fun PermissionOnboardingScreen(onLaunchLucid: () -> Unit) {
                 title = "Display Over Apps",
                 description = "Render cognitive friction overlays to pace your digital interactions.",
                 isGranted = hasOverlay,
+                privacyLine = "Only draws microboundary overlays when pacing thresholds are exceeded.",
                 onActionClick = { PermissionUtils.openOverlaySettings(context) }
             )
 
             PermissionCard(
                 title = "Accessibility Access",
                 description = "Detect scroll velocity and typing engagement for real-time analysis.",
+                privacyLine = "Only counts scroll and typing gesture events; never reads or stores typed content.",
                 isGranted = hasAccessibility,
                 onActionClick = { PermissionUtils.openAccessibilitySettings(context) }
             )
 
             Spacer(modifier = Modifier.weight(1f))
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
             Button(
                 onClick = onLaunchLucid,
@@ -122,7 +164,7 @@ fun PermissionOnboardingScreen(onLaunchLucid: () -> Unit) {
                 shape = MaterialTheme.shapes.medium
             ) {
                 Text(
-                    text = "Launch Lucid",
+                    text = if (allGranted) "Launch Lucid" else "$remainingCount permissions remaining",
                     style = MaterialTheme.typography.titleMedium.copy(
                         color = if (allGranted) Color.White else Color.Gray
                     )
@@ -136,6 +178,7 @@ fun PermissionOnboardingScreen(onLaunchLucid: () -> Unit) {
 fun PermissionCard(
     title: String,
     description: String,
+    privacyLine: String,
     isGranted: Boolean,
     onActionClick: () -> Unit
 ) {
@@ -168,23 +211,28 @@ fun PermissionCard(
                     color = if (isGranted) Color(0xFF2E7D32).copy(alpha = 0.2f) else Color(0xFFC62828).copy(alpha = 0.2f),
                     shape = MaterialTheme.shapes.small
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (isGranted) Icons.Default.CheckCircle else Icons.Default.Warning,
-                            contentDescription = null,
-                            tint = if (isGranted) Color(0xFF4CAF50) else Color(0xFFF44336),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isGranted) "Granted" else "Action Required",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = if (isGranted) Color(0xFF4CAF50) else Color(0xFFF44336)
+                    AnimatedContent(
+                        targetState = isGranted,
+                        label = "PermissionStatusAnimation"
+                    ) { granted ->
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (granted) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = if (granted) Color(0xFF4CAF50) else Color(0xFFF44336),
+                                modifier = Modifier.size(14.dp)
                             )
-                        )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (granted) "Granted" else "Action Required",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = if (granted) Color(0xFF4CAF50) else Color(0xFFF44336)
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -192,7 +240,13 @@ fun PermissionCard(
             Text(
                 text = description,
                 style = MaterialTheme.typography.bodySmall.copy(color = Color.LightGray),
-                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+            )
+
+            Text(
+                text = privacyLine,
+                style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFF4CAF50), fontSize = 11.sp),
+                modifier = Modifier.padding(bottom = 12.dp)
             )
 
             if (!isGranted) {

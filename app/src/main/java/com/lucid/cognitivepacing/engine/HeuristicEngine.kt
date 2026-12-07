@@ -1,91 +1,125 @@
 package com.lucid.cognitivepacing.engine
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
-import com.lucid.cognitivepacing.services.LucidAccessibilityService
 
-enum class FrictionLevel {
-    NONE,
-    LEVEL_1_NUDGE,
-    LEVEL_2_OVERLAY
-}
+enum class FrictionLevel { NONE, LEVEL_1_NUDGE, LEVEL_2_OVERLAY } // order = severity
+
+/** Plain input type: decouples the engine from LucidAccessibilityService. */
+data class SessionStats(val scrolls: Int, val typing: Int)
+
+/** Result carrying the package, so the caller can confirm delivery via markShown(). */
+data class Intervention(val packageName: String, val level: FrictionLevel)
 
 /**
- * HeuristicEngine: Logic for triggering cognitive friction interventions.
- * Evaluates real-time telemetry against predefined rules and cooldowns.
+ * Pure evaluator: evaluate()/evaluateAll() have NO side effects.
+ * Call markShown() only after the nudge/overlay is actually displayed.
  */
-class HeuristicEngine(context: Context) {
-
+class HeuristicEngine(
+    context: Context,
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() }
+) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val cooldownMillis = 3 * 60 * 1000L // 3 minutes = 180,000 ms
 
-    private var lastInterventionTimestamp: Long
-        get() = prefs.getLong(KEY_LAST_INTERVENTION_TIME, 0L)
-        set(value) = prefs.edit().putLong(KEY_LAST_INTERVENTION_TIME, value).apply()
+    // Cached; persisted only on write. Survives process death, not reboot (guarded below).
+    private var lastOverlayAt: Long = prefs.getLong(KEY_LAST_OVERLAY, NEVER)
 
-    private val targetApps = setOf(
-        "instagram",
-        "youtube",
-        "musically",
-        "trill",
-        "tiktok",
-        "twitter",
-        "x.android"
-    )
+    // In-memory per-package nudge debounce (nudges are cheap; no need to persist).
+    private val lastNudgeAt = mutableMapOf<String, Long>()
 
-    /**
-     * Evaluates whether an intervention should be triggered for a specific package using session deltas.
-     * Does NOT evaluate against lifetime/daily typing accumulators.
-     * Returns FrictionLevel: NONE, LEVEL_1_NUDGE, or LEVEL_2_OVERLAY.
-     */
-    fun evaluate(packageName: String, sessionScrolls: Int, sessionTyping: Int): FrictionLevel {
-        if (!isTargetApp(packageName)) {
-            return FrictionLevel.NONE
-        }
+    fun evaluate(packageName: String, stats: SessionStats): FrictionLevel {
+        if (packageName !in TARGET_PACKAGES || stats.typing > 0) return FrictionLevel.NONE
 
-        val currentTime = System.currentTimeMillis()
+        val now = clock()
+        if (!com.lucid.cognitivepacing.config.FeatureFlags.BYPASS_OVERLAY_COOLDOWN &&
+            isWithin(lastOverlayAt, now, OVERLAY_COOLDOWN_MS)
+        ) return FrictionLevel.NONE
 
-        // 1. Check Cooldown (3 minutes / 180,000 ms)
-        if (currentTime - lastInterventionTimestamp < cooldownMillis) {
-            return FrictionLevel.NONE
-        }
-
-        // 2. Evaluate active session counters (ignoring lifetime/daily accumulators)
-        val isNotTypingInSession = sessionTyping <= 0
-
-        if (sessionScrolls >= 5 && isNotTypingInSession) {
-            Log.w("LucidTelemetry", "LEVEL_2_OVERLAY Triggered for $packageName | Active Session Scrolls: $sessionScrolls")
-            // Update lastInterventionTimestamp ONLY when LEVEL_2_OVERLAY is returned
-            lastInterventionTimestamp = currentTime
-            return FrictionLevel.LEVEL_2_OVERLAY
-        } else if (sessionScrolls >= 2 && isNotTypingInSession) {
-            Log.i("LucidTelemetry", "LEVEL_1_NUDGE Triggered for $packageName | Active Session Scrolls: $sessionScrolls")
-            // Do NOT set lastInterventionTimestamp on LEVEL_1_NUDGE
-            return FrictionLevel.LEVEL_1_NUDGE
-        }
-
-        return FrictionLevel.NONE
-    }
-
-    /**
-     * Evaluates whether an intervention should be triggered based on current app-wise telemetry stats.
-     */
-    fun evaluateAll(appStats: Map<String, LucidAccessibilityService.Companion.AppEventCount>): FrictionLevel {
-        for ((pkg, stats) in appStats) {
-            val level = evaluate(pkg, stats.scrolls, stats.typing)
-            if (level != FrictionLevel.NONE) {
-                return level
+        return when {
+            stats.scrolls >= OVERLAY_SCROLLS -> {
+                Log.i(TAG, "OVERLAY candidate: $packageName scrolls=${stats.scrolls}")
+                FrictionLevel.LEVEL_2_OVERLAY
             }
+            stats.scrolls >= NUDGE_SCROLLS &&
+                    (com.lucid.cognitivepacing.config.FeatureFlags.BYPASS_OVERLAY_COOLDOWN ||
+                     !isWithin(lastNudgeAt[packageName] ?: NEVER, now, NUDGE_COOLDOWN_MS)) -> {
+                Log.i(TAG, "NUDGE candidate: $packageName scrolls=${stats.scrolls}")
+                FrictionLevel.LEVEL_1_NUDGE
+            }
+            else -> FrictionLevel.NONE
         }
-        return FrictionLevel.NONE
     }
 
-    fun isTargetApp(packageName: String): Boolean {
-        return targetApps.any { packageName.contains(it, ignoreCase = true) }
+    /** Returns the highest-severity intervention across all apps, or null if none. */
+    fun evaluateAll(appStats: Map<String, SessionStats>): Intervention? =
+        appStats
+            .map { (pkg, s) -> Intervention(pkg, evaluate(pkg, s)) }
+            .filter { it.level != FrictionLevel.NONE }
+            .maxByOrNull { it.level }
+
+    /** Call after the intervention has actually been displayed. */
+    fun markShown(intervention: Intervention) {
+        val now = clock()
+        when (intervention.level) {
+            FrictionLevel.LEVEL_2_OVERLAY -> {
+                lastOverlayAt = now
+                prefs.edit().putLong(KEY_LAST_OVERLAY, now).apply()
+            }
+            FrictionLevel.LEVEL_1_NUDGE -> lastNudgeAt[intervention.packageName] = now
+            FrictionLevel.NONE -> Unit
+        }
+    }
+
+    fun isTargetApp(packageName: String): Boolean = packageName in TARGET_PACKAGES
+
+    // Read-only getters for UI and Engine State monitoring
+    val nudgeThresholdScrolls: Int get() = NUDGE_SCROLLS
+    val overlayThresholdScrolls: Int get() = OVERLAY_SCROLLS
+    val overlayCooldownMs: Long get() = OVERLAY_COOLDOWN_MS
+    val nudgeCooldownMs: Long get() = NUDGE_COOLDOWN_MS
+    val targetPackages: Set<String> get() = TARGET_PACKAGES
+
+    fun isCooldownActive(): Boolean {
+        if (!com.lucid.cognitivepacing.config.FeatureFlags.ENABLE_READONLY_ENGINE_STATE) return false
+        return isWithin(lastOverlayAt, clock(), OVERLAY_COOLDOWN_MS)
+    }
+
+    fun getRemainingCooldownMs(): Long {
+        if (!com.lucid.cognitivepacing.config.FeatureFlags.ENABLE_READONLY_ENGINE_STATE) return 0L
+        val now = clock()
+        if (lastOverlayAt == NEVER) return 0L
+        val elapsed = now - lastOverlayAt
+        val remaining = OVERLAY_COOLDOWN_MS - elapsed
+        return if (remaining > 0) remaining else 0L
+    }
+
+    /** True only if `last` is set and `now` is inside [last, last + window). Handles reboot (last > now). */
+    private fun isWithin(last: Long, now: Long, window: Long): Boolean {
+        if (last == NEVER) return false
+        val elapsed = now - last
+        return elapsed in 0 until window
     }
 
     companion object {
+        private const val TAG = "LucidTelemetry"
         private const val PREFS_NAME = "lucid_heuristics_prefs"
-        private const val KEY_LAST_INTERVENTION_TIME = "last_intervention_time"
+        private const val KEY_LAST_OVERLAY = "last_overlay_time"
+        private const val NEVER = -1L
+
+        private const val NUDGE_SCROLLS = 2
+        private const val OVERLAY_SCROLLS = 5
+        private const val OVERLAY_COOLDOWN_MS = 3 * 60 * 1000L
+        private const val NUDGE_COOLDOWN_MS = 30 * 1000L
+
+        private val TARGET_PACKAGES = setOf(
+            "com.instagram.android",
+            "com.instagram.lite",
+            "com.google.android.youtube",
+            "com.zhiliaoapp.musically",   // TikTok (global)
+            "com.ss.android.ugc.trill",   // TikTok (Asia)
+            "com.twitter.android",        // X
+            "com.twitter.android.lite"
+        )
     }
 }

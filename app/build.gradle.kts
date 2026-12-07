@@ -21,6 +21,17 @@ android {
         }
     }
 
+    androidResources {
+        noCompress += "tflite"
+    }
+
+    sourceSets {
+        getByName("main") {
+            assets.directories.add("src/main/res/assets")
+            assets.directories.add("src/main/assets")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -57,6 +68,9 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.google.material)
     implementation(libs.kotlinx.coroutines.android)
+
+    // TensorFlow Lite
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
 
     // Room Database
     implementation(libs.androidx.room.runtime)

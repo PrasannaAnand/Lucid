@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -20,21 +21,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.lucid.cognitivepacing.config.FeatureFlags
+import com.lucid.cognitivepacing.data.LucidDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * FrictionOverlayManager: UI Controller for dynamic cognitive friction.
  * Displays a non-dismissible microboundary overlay using WindowManager above SurfaceViews.
+ * Supports dynamic countdown durations determined by the ML Inference Engine.
  */
 class FrictionOverlayManager(private val context: Context) {
 
@@ -42,7 +49,7 @@ class FrictionOverlayManager(private val context: Context) {
     private var overlayView: ComposeView? = null
     private var activeLifecycleOwner: OverlayLifecycleOwner? = null
 
-    fun showOverlay() {
+    fun showOverlay(appName: String = "", logId: Long = -1L, countdownSeconds: Int = 5) {
         if (overlayView != null) return
 
         val layoutParams = WindowManager.LayoutParams().apply {
@@ -72,6 +79,18 @@ class FrictionOverlayManager(private val context: Context) {
 
             setContent {
                 FrictionOverlayContent(
+                    appName = appName,
+                    countdownSeconds = countdownSeconds,
+                    onFeedbackGiven = { feedback ->
+                        if (logId > 0 && FeatureFlags.ENABLE_POST_OVERLAY_FEEDBACK) {
+                            val db = LucidDatabase.getDatabase(context)
+                            CoroutineScope(Dispatchers.IO).launch {
+                                try {
+                                    db.interventionLogDao().updateFeedback(logId, feedback)
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    },
                     onExitApp = {
                         exitToHome()
                         dismissOverlay()
@@ -87,6 +106,7 @@ class FrictionOverlayManager(private val context: Context) {
         try {
             windowManager.addView(view, layoutParams)
             lifecycleOwner.start()
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             view.requestLayout()
             view.invalidate()
         } catch (e: Exception) {
@@ -131,15 +151,15 @@ class FrictionOverlayManager(private val context: Context) {
         @Volatile
         private var instance: FrictionOverlayManager? = null
 
-        fun showOverlay(context: Context) {
+        fun showOverlay(context: Context, appName: String = "", logId: Long = -1L, countdownSeconds: Int = 5) {
             val appCtx = context.applicationContext
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 val manager = instance ?: FrictionOverlayManager(appCtx).also { instance = it }
-                manager.showOverlay()
+                manager.showOverlay(appName, logId, countdownSeconds)
             } else {
                 Handler(Looper.getMainLooper()).post {
                     val manager = instance ?: FrictionOverlayManager(appCtx).also { instance = it }
-                    manager.showOverlay()
+                    manager.showOverlay(appName, logId, countdownSeconds)
                 }
             }
         }
@@ -186,8 +206,15 @@ class FrictionOverlayManager(private val context: Context) {
 }
 
 @Composable
-fun FrictionOverlayContent(onExitApp: () -> Unit, onContinue: () -> Unit) {
-    var timeLeft by remember { mutableStateOf(5) }
+fun FrictionOverlayContent(
+    appName: String,
+    countdownSeconds: Int = 5,
+    onFeedbackGiven: (String) -> Unit,
+    onExitApp: () -> Unit,
+    onContinue: () -> Unit
+) {
+    var timeLeft by remember(countdownSeconds) { mutableStateOf(countdownSeconds) }
+    var feedbackSubmitted by remember { mutableStateOf<String?>(null) }
     val canContinue = timeLeft <= 0
 
     LaunchedEffect(Unit) {
@@ -199,7 +226,7 @@ fun FrictionOverlayContent(onExitApp: () -> Unit, onContinue: () -> Unit) {
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color(0xCC000000) // 80% Dark Calming Overlay
+        color = Color(0xDD000000) // 85% Dark Calming Overlay
     ) {
         Column(
             modifier = Modifier
@@ -217,25 +244,33 @@ fun FrictionOverlayContent(onExitApp: () -> Unit, onContinue: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Reclaim your focus.",
+                text = if (appName.isNotBlank()) "You've been passively scrolling in $appName." else "Reclaim your focus.",
                 style = MaterialTheme.typography.headlineSmall,
                 color = Color.LightGray,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(48.dp))
+            Spacer(modifier = Modifier.height(36.dp))
 
             if (!canContinue) {
                 Text(
                     text = "$timeLeft",
                     style = MaterialTheme.typography.displayLarge,
-                    color = Color(0xFF6200EE),
+                    color = Color(0xFFBB86FC),
                     fontWeight = FontWeight.Black
+                )
+            } else {
+                Text(
+                    text = "Ready to proceed?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color(0xFF4CAF50),
+                    fontWeight = FontWeight.Bold
                 )
             }
 
-            Spacer(modifier = Modifier.height(48.dp))
+            Spacer(modifier = Modifier.height(36.dp))
 
+            // Button 1: Exit App (ACTION_MAIN)
             Button(
                 onClick = onExitApp,
                 modifier = Modifier
@@ -249,6 +284,7 @@ fun FrictionOverlayContent(onExitApp: () -> Unit, onContinue: () -> Unit) {
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // Button 2: Continue (Disabled until timer hits 0)
             OutlinedButton(
                 onClick = onContinue,
                 enabled = canContinue,
@@ -271,6 +307,35 @@ fun FrictionOverlayContent(onExitApp: () -> Unit, onContinue: () -> Unit) {
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+
+            // Post-Overlay Feedback Buttons (Optional visual below main action buttons)
+            if (FeatureFlags.ENABLE_POST_OVERLAY_FEEDBACK && canContinue) {
+                Spacer(modifier = Modifier.height(32.dp))
+                Text(
+                    text = "Was this microboundary helpful?",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.Gray
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FilterChip(
+                        selected = feedbackSubmitted == "Helpful",
+                        onClick = {
+                            feedbackSubmitted = "Helpful"
+                            onFeedbackGiven("Helpful")
+                        },
+                        label = { Text("Helpful") }
+                    )
+                    FilterChip(
+                        selected = feedbackSubmitted == "Too Early",
+                        onClick = {
+                            feedbackSubmitted = "Too Early"
+                            onFeedbackGiven("Too Early")
+                        },
+                        label = { Text("Too Early") }
+                    )
+                }
             }
         }
     }
