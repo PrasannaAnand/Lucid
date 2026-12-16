@@ -3,6 +3,7 @@ package com.lucid.cognitivepacing.engine
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.lucid.cognitivepacing.config.FeatureFlags
 
 enum class FrictionLevel { NONE, LEVEL_1_NUDGE, LEVEL_2_OVERLAY } // order = severity
 
@@ -31,19 +32,14 @@ class HeuristicEngine(
     fun evaluate(packageName: String, stats: SessionStats): FrictionLevel {
         if (packageName !in TARGET_PACKAGES || stats.typing > 0) return FrictionLevel.NONE
 
-        val now = clock()
-        if (!com.lucid.cognitivepacing.config.FeatureFlags.BYPASS_OVERLAY_COOLDOWN &&
-            isWithin(lastOverlayAt, now, OVERLAY_COOLDOWN_MS)
-        ) return FrictionLevel.NONE
+        if (isOverlayInCooldown()) return FrictionLevel.NONE
 
         return when {
             stats.scrolls >= OVERLAY_SCROLLS -> {
                 Log.i(TAG, "OVERLAY candidate: $packageName scrolls=${stats.scrolls}")
                 FrictionLevel.LEVEL_2_OVERLAY
             }
-            stats.scrolls >= NUDGE_SCROLLS &&
-                    (com.lucid.cognitivepacing.config.FeatureFlags.BYPASS_OVERLAY_COOLDOWN ||
-                     !isWithin(lastNudgeAt[packageName] ?: NEVER, now, NUDGE_COOLDOWN_MS)) -> {
+            stats.scrolls >= NUDGE_SCROLLS && !isNudgeInCooldown(packageName) -> {
                 Log.i(TAG, "NUDGE candidate: $packageName scrolls=${stats.scrolls}")
                 FrictionLevel.LEVEL_1_NUDGE
             }
@@ -69,6 +65,16 @@ class HeuristicEngine(
             FrictionLevel.LEVEL_1_NUDGE -> lastNudgeAt[intervention.packageName] = now
             FrictionLevel.NONE -> Unit
         }
+    }
+
+    fun isOverlayInCooldown(): Boolean {
+        if (FeatureFlags.BYPASS_OVERLAY_COOLDOWN) return false
+        return isWithin(lastOverlayAt, clock(), OVERLAY_COOLDOWN_MS)
+    }
+
+    fun isNudgeInCooldown(packageName: String): Boolean {
+        if (FeatureFlags.BYPASS_OVERLAY_COOLDOWN) return false
+        return isWithin(lastNudgeAt[packageName] ?: NEVER, clock(), NUDGE_COOLDOWN_MS)
     }
 
     fun isTargetApp(packageName: String): Boolean = packageName in TARGET_PACKAGES

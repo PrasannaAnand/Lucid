@@ -8,6 +8,7 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -53,6 +54,11 @@ class LucidPacingService : Service() {
 
     private var lastPruneTimestamp = 0L
 
+    @Volatile
+    private var cachedDefaultLauncherPackage: String? = null
+    @Volatile
+    private var defaultLauncherResolvedAt: Long = -LAUNCHER_CACHE_TTL_MS
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -84,9 +90,25 @@ class LucidPacingService : Service() {
     /** Packages that must never count as "the app the user is in". */
     private fun isIgnoredPackage(pkg: String): Boolean {
         if (pkg.isBlank() || pkg in IGNORED_PACKAGES || pkg == packageName) return true
+        if (pkg == getDefaultLauncherPackage()) return true
         val ime = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
             ?.substringBefore('/')
         return pkg == ime
+    }
+
+    private fun getDefaultLauncherPackage(): String? {
+        val now = SystemClock.elapsedRealtime()
+        if (now - defaultLauncherResolvedAt < LAUNCHER_CACHE_TTL_MS) {
+            return cachedDefaultLauncherPackage
+        }
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolvedPackage = packageManager.resolveActivity(
+            homeIntent,
+            PackageManager.MATCH_DEFAULT_ONLY
+        )?.activityInfo?.packageName
+        cachedDefaultLauncherPackage = resolvedPackage
+        defaultLauncherResolvedAt = now
+        return resolvedPackage
     }
 
     private fun startTelemetryLoop() {
@@ -231,16 +253,22 @@ class LucidPacingService : Service() {
                             )
                         } else null
 
-                        val frictionLevel: FrictionLevel
+                        val rawFrictionLevel: FrictionLevel
                         val countdownSeconds: Int
 
                         if (mlResult != null && mlResult.level != FrictionLevel.NONE) {
-                            frictionLevel = mlResult.level
+                            rawFrictionLevel = mlResult.level
                             countdownSeconds = mlResult.countdownSeconds
-                            Log.d(TAG, "ML Driven Intervention | Level: $frictionLevel | Countdown: ${countdownSeconds}s | RiskScore: ${mlResult.riskScore}")
+                            Log.d(TAG, "ML Driven Intervention | Level: $rawFrictionLevel | Countdown: ${countdownSeconds}s | RiskScore: ${mlResult.riskScore}")
                         } else {
-                            frictionLevel = engine.evaluate(latestPkg, SessionStats(windowScrolls, sessionTyping))
+                            rawFrictionLevel = engine.evaluate(latestPkg, SessionStats(windowScrolls, sessionTyping))
                             countdownSeconds = 5
+                        }
+
+                        val frictionLevel = when {
+                            engine.isOverlayInCooldown() -> FrictionLevel.NONE
+                            rawFrictionLevel == FrictionLevel.LEVEL_1_NUDGE && engine.isNudgeInCooldown(latestPkg) -> FrictionLevel.NONE
+                            else -> rawFrictionLevel
                         }
 
                         when (frictionLevel) {
@@ -359,6 +387,7 @@ class LucidPacingService : Service() {
         private const val SCROLL_WINDOW_MS = 60_000L
         private const val PRUNE_INTERVAL_MS = 60 * 60 * 1000L
         private const val RETENTION_MS = 24 * 60 * 60 * 1000L
+        private const val LAUNCHER_CACHE_TTL_MS = 60_000L
 
         private val IGNORED_PACKAGES = setOf("com.android.systemui", "android")
 
