@@ -24,7 +24,7 @@ object FeatureFlags {
     const val ENABLE_COGNITIVE_LOAD_GAUGE = true
 
     /** Phase 2: Enables Intervention logging to Room DB. */
-    const val ENABLE_INTERVENTION_LOGGING = false /** 🐍 */
+    const val ENABLE_INTERVENTION_LOGGING = true
 
     /** Phase 2: Enables Pause controls (Pause 1h / until tomorrow). */
     const val ENABLE_PAUSE_CONTROLS = true
